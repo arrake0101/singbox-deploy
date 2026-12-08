@@ -19,7 +19,8 @@ sb_detect_platform() {
 }
 PLATFORM
     cp "$project_dir/service/"* "$case_dir/project/service/"
-    cp "$project_dir/config/server.template.json" "$case_dir/project/config/"
+    cp "$project_dir/config/"*.template.json "$case_dir/project/config/"
+    cp "$project_dir/scripts/07-export-endpoints.sh" "$case_dir/project/scripts/07-export-endpoints.sh"
     for tool in sh dirname id tar gzip sha256sum mktemp cmp grep awk sed tr readlink curl; do
         path=$(command -v "$tool" || true)
         if [ -n "$path" ]; then ln -s "$path" "$case_dir/bin/$tool"; fi
@@ -48,6 +49,7 @@ MANAGER
     chmod 0755 "$case_dir/bin/package-manager"
     ln -s package-manager "$case_dir/bin/apt-get"
     ln -s package-manager "$case_dir/bin/apk"
+    ln -s package-manager "$case_dir/bin/dnf"
     : > "$case_dir/calls.log"
 }
 run_install() {
@@ -56,7 +58,7 @@ run_install() {
 }
 passed() { checks=$((checks + 1)); }
 
-for test_os in debian alpine; do
+for test_os in debian alpine rocky; do
     new_case success
     run_install
     test "$(grep -c '^step=' "$case_dir/calls.log")" -eq 6
@@ -109,6 +111,8 @@ for test_os in debian alpine; do
     run_install
     if [ "$test_os" = debian ]; then
         test "$(grep -c '^package=apt-get' "$case_dir/calls.log")" -eq 2
+    elif [ "$test_os" = rocky ]; then
+        test "$(grep -c '^package=dnf' "$case_dir/calls.log")" -eq 1
     else
         test "$(grep -c '^package=apk' "$case_dir/calls.log")" -eq 1
     fi

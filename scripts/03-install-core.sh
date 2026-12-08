@@ -27,7 +27,7 @@ case "$BIN_DIR" in
     *) printf '%s\n' 'BIN_DIR must be an absolute path.' >&2; exit 2 ;;
 esac
 
-# 2. 找到当前系统对应的核心，检查下载步骤是否已经完成。
+# 2. 找到当前系统对应的核心（含旧版 glibc 自动回退的 static 构建），检查下载步骤是否完成。
 script_dir=$(CDPATH= cd -P "$(dirname "$0")" && pwd)
 . "$script_dir/../lib/platform.sh"
 sb_detect_platform
@@ -40,6 +40,9 @@ if [ -d "$BIN_DIR" ]; then
     BIN_DIR=$(CDPATH= cd -P "$BIN_DIR" && pwd)
 fi
 version_directory="$CORE_ROOT/$VERSION-linux-$SB_ARCH-$SB_LIBC"
+if [ ! -f "$version_directory/sing-box" ] && [ -f "$CORE_ROOT/$VERSION-linux-$SB_ARCH-static/sing-box" ]; then
+    version_directory="$CORE_ROOT/$VERSION-linux-$SB_ARCH-static"
+fi
 core_path="$version_directory/sing-box"
 current_link="$CORE_ROOT/current"
 command_link="$BIN_DIR/sing-box"

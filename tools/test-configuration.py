@@ -115,9 +115,16 @@ def main():
         password = None
         sftp = client.open_sftp()
         sftp.mkdir(remote, mode=0o700)
-        for folder in ("scripts", "config"):
+        for folder in ("scripts", "lib", "config"):
             sftp.mkdir(remote + "/" + folder, mode=0o700)
-        for relative in ("scripts/05-configure-server.sh", "config/server.template.json"):
+        for relative in (
+            "scripts/05-configure-server.sh",
+            "lib/platform.sh",
+            "config/server.template.json",
+            "config/inbound-anytls.template.json",
+            "config/inbound-vless.template.json",
+            "config/inbound-hy2.template.json",
+        ):
             sftp.put(str(PROJECT / relative), remote + "/" + relative)
 
         # 用户可能已经清理当前安装，测试可复用之前验证过的独立核心文件。
@@ -141,7 +148,7 @@ if [ -L /usr/local/bin/sing-box ]; then readlink /usr/local/bin/sing-box; fi
         state_dir = remote + "/state"
         script = remote + "/scripts/05-configure-server.sh"
         prefix = ("SING_BOX=" + shlex.quote(core) + " CONFIG_DIR=" + shlex.quote(state_dir)
-                  + " REALITY_SERVER=" + shlex.quote(args.reality_server) + " ")
+                  + " PROTOCOLS=anytls,vless REALITY_SERVER=" + shlex.quote(args.reality_server) + " ")
         stage("preview creates no files", "set -eu\n" + prefix + "sh " + shlex.quote(script)
               + " --dry-run\ntest ! -e " + shlex.quote(state_dir))
         stage("generate and validate actual dual-protocol configuration",
@@ -178,9 +185,12 @@ if [ -L /usr/local/bin/sing-box ]; then readlink /usr/local/bin/sing-box; fi
 
         # 候选配置检查失败时，原配置和原身份都保留。
         invalid_project = remote + "/invalid-template"
-        for path in (invalid_project, invalid_project + "/scripts", invalid_project + "/config"):
+        for path in (invalid_project, invalid_project + "/scripts", invalid_project + "/lib", invalid_project + "/config"):
             sftp.mkdir(path, mode=0o700)
         sftp.put(str(PROJECT / "scripts/05-configure-server.sh"), invalid_project + "/scripts/05-configure-server.sh")
+        sftp.put(str(PROJECT / "lib/platform.sh"), invalid_project + "/lib/platform.sh")
+        for tpl_name in ("inbound-anytls.template.json", "inbound-vless.template.json", "inbound-hy2.template.json"):
+            sftp.put(str(PROJECT / "config" / tpl_name), invalid_project + "/config/" + tpl_name)
         invalid_template = json.loads((PROJECT / "config/server.template.json").read_text(encoding="utf-8"))
         invalid_template["outbounds"][0]["type"] = "invalid-test-outbound"
         write_json(invalid_project + "/config/server.template.json", invalid_template)

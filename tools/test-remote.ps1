@@ -62,7 +62,8 @@ $remoteScriptPath = Join-Path $bundleDirectory "test-$runId.remote.sh"
 Invoke-CheckedNative -Executable 'tar' -Arguments @(
     '-czf', $archivePath, '-C', $projectDirectory,
     'README.md', 'install.sh', 'check.sh', 'docs/manual.md', 'scripts', 'lib', 'tests', 'service',
-    'config/README.md', 'config/server.template.json'
+    'config/README.md', 'config/server.template.json',
+    'config/inbound-anytls.template.json', 'config/inbound-vless.template.json', 'config/inbound-hy2.template.json'
 )
 
 # 3. 生成服务器要执行的命令。

@@ -4,7 +4,7 @@
 set -eu
 
 inspect_script_dir=$(CDPATH= cd -P "$(dirname "$0")" && pwd)
-# 唯一的公共依赖：Debian / Alpine 的环境判断，后续安装脚本也会使用。
+# 唯一的公共依赖：主流 Linux 主机的环境与协议判断，后续安装脚本也会使用。
 . "$inspect_script_dir/../lib/platform.sh"
 
 if [ "$#" -gt 1 ]; then
@@ -62,7 +62,7 @@ done
 printf '%s\n' 'Command presence alone does not confirm a running service manager.'
 
 section 'Available installation and download tools'
-for inspect_tool in apk apt-get curl wget tar sha256sum openssl; do
+for inspect_tool in apk apt-get dnf yum pacman zypper opkg xbps-install curl wget tar sha256sum base64 openssl; do
     if command -v "$inspect_tool" >/dev/null 2>&1; then
         command -v "$inspect_tool"
     fi

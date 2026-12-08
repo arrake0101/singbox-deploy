@@ -104,9 +104,16 @@ fi
         }
 
         # 在临时副本中统一替换路径，官方 URL、校验值和执行逻辑保持原样。
-        files = [PROJECT / "install.sh", PROJECT / "check.sh", PROJECT / "config/server.template.json"]
+        files = [
+            PROJECT / "install.sh",
+            PROJECT / "check.sh",
+            PROJECT / "config/server.template.json",
+            PROJECT / "config/inbound-anytls.template.json",
+            PROJECT / "config/inbound-vless.template.json",
+            PROJECT / "config/inbound-hy2.template.json",
+        ]
         for directory in ("scripts", "lib", "service", "tests"):
-            files.extend(path for path in (PROJECT / directory).iterdir() if path.suffix in (".sh", ".service", ".openrc"))
+            files.extend(path for path in (PROJECT / directory).iterdir() if path.suffix in (".sh", ".service", ".openrc", ".openrc-bg"))
         for path in files:
             relative = path.relative_to(PROJECT).as_posix()
             text = path.read_text(encoding="utf-8")
@@ -121,8 +128,19 @@ fi
         sftp.mkdir(remote + "/regression", mode=0o700)
         for directory in ("scripts", "lib", "service", "config", "tests"):
             sftp.mkdir(remote + "/regression/" + directory, mode=0o700)
-        regression_files = [PROJECT / "install.sh", PROJECT / "lib/platform.sh", PROJECT / "config/server.template.json",
-                            PROJECT / "service/sing-box.service", PROJECT / "service/sing-box.openrc", PROJECT / "tests/install-entry.sh"]
+        regression_files = [
+            PROJECT / "install.sh",
+            PROJECT / "lib/platform.sh",
+            PROJECT / "scripts/07-export-endpoints.sh",
+            PROJECT / "config/server.template.json",
+            PROJECT / "config/inbound-anytls.template.json",
+            PROJECT / "config/inbound-vless.template.json",
+            PROJECT / "config/inbound-hy2.template.json",
+            PROJECT / "service/sing-box.service",
+            PROJECT / "service/sing-box.openrc",
+            PROJECT / "service/sing-box.openrc-bg",
+            PROJECT / "tests/install-entry.sh",
+        ]
         for path in regression_files:
             sftp.put(str(path), remote + "/regression/" + path.relative_to(PROJECT).as_posix())
         stage("isolated installer regression", "sh " + remote + "/regression/tests/install-entry.sh")

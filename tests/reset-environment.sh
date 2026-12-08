@@ -21,6 +21,7 @@ sb_detect_platform() {
 }
 TEST_PLATFORM
     cp "$project_dir/service/sing-box.openrc" "$case_dir/project/service/"
+    cp "$project_dir/service/sing-box.openrc-bg" "$case_dir/project/service/"
     cp "$project_dir/service/sing-box.service" "$case_dir/project/service/"
     sed -e "s|/opt/singbox|$case_dir/opt/singbox|g" \
         -e "s|/usr/local/bin|$case_dir/usr/local/bin|g" \

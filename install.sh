@@ -12,7 +12,8 @@ for argument in "$@"; do
         --verbose) verbose=true ;;
         --help|-h)
             printf '%s\n' 'Usage: sh install.sh [--dry-run] [--verbose]' \
-                'Optional: ANYTLS_PORT, VLESS_PORT, REALITY_SERVER.' \
+                'Optional: PROTOCOLS (default: anytls; choices: anytls, vless, hy2),' \
+                '          ANYTLS_PORT, VLESS_PORT, HY2_PORT, REALITY_SERVER, HY2_SNI.' \
                 'Existing credentials are reused. A running service will be restarted.'
             exit 0
             ;;
@@ -20,11 +21,14 @@ for argument in "$@"; do
     esac
 done
 
-# 1. 在任何安装动作之前检查上传文件、路径和当前系统。
+# 1. 在任何安装动作之前检查上传文件、路径、协议参数和当前系统。
 for file in lib/platform.sh scripts/01-inspect.sh scripts/02-download-core.sh \
     scripts/03-install-core.sh scripts/04-install-service.sh \
     scripts/05-configure-server.sh scripts/06-start-service.sh \
-    service/sing-box.openrc service/sing-box.service config/server.template.json; do
+    scripts/07-export-endpoints.sh \
+    service/sing-box.openrc service/sing-box.openrc-bg service/sing-box.service \
+    config/server.template.json config/inbound-anytls.template.json \
+    config/inbound-vless.template.json config/inbound-hy2.template.json; do
     if [ ! -f "$project_dir/$file" ]; then
         printf 'Missing project file: %s\nUpload the complete project directory first.\n' "$file" >&2
         exit 1
@@ -34,11 +38,14 @@ for file in "$project_dir/install.sh" "$project_dir/lib/platform.sh" "$project_d
     sh -n "$file"
 done
 . "$project_dir/lib/platform.sh"
+if [ -n "${PROTOCOLS:-}" ]; then
+    sb_normalize_protocols "$PROTOCOLS"
+fi
 sb_detect_platform
 if [ "$(id -u)" -ne 0 ]; then printf '%s\n' 'Run this installer as root.' >&2; exit 1; fi
 case "$SB_SERVICE_RUNTIME" in
-    systemd|openrc) ;;
-    *) printf '%s\n' 'A running OpenRC or systemd instance is required.' >&2; exit 1 ;;
+    systemd|openrc|pidfile) ;;
+    *) printf '%s\n' 'Unsupported service runtime.' >&2; exit 1 ;;
 esac
 
 # 服务模板和清理脚本使用固定位置，一键入口不允许混用自定义安装路径。
@@ -55,9 +62,12 @@ missing=
 for tool in curl tar gzip sha256sum mktemp cmp grep awk sed tr readlink; do
     if ! command -v "$tool" >/dev/null 2>&1; then missing="$missing $tool"; fi
 done
-if [ ! -s /etc/ssl/certs/ca-certificates.crt ]; then missing="$missing ca-certificates"; fi
+if [ ! -s /etc/ssl/certs/ca-certificates.crt ] && [ ! -s /etc/pki/tls/certs/ca-bundle.crt ]; then
+    missing="$missing ca-certificates"
+fi
 if [ "$dry_run" = true ]; then
-    printf 'OS=%s ARCH=%s SERVICE=%s\n' "$SB_OS_ID" "$SB_ARCH" "$SB_SERVICE_RUNTIME"
+    printf 'OS=%s ARCH=%s SERVICE=%s PROTOCOLS=%s\n' \
+        "$SB_OS_ID" "$SB_ARCH" "$SB_SERVICE_RUNTIME" "${SB_PROTOCOLS:-anytls (or saved)}"
     if [ -n "$missing" ]; then printf 'Install missing dependencies:%s\n' "$missing"; fi
     printf '%s\n' 'Plan: 01 inspect -> 02 download -> 03 install core -> 04 enable service -> 05 configure -> 06 start/check' \
         'Paths: /opt/singbox/core; /usr/local/bin/sing-box; /etc/sing-box' \
@@ -66,15 +76,7 @@ if [ "$dry_run" = true ]; then
 fi
 if [ -n "$missing" ]; then
     printf 'Installing missing dependencies:%s\n' "$missing"
-    case "$SB_OS_ID" in
-        debian)
-            apt-get update
-            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl tar gzip coreutils
-            ;;
-        alpine)
-            apk add --no-cache ca-certificates curl tar gzip coreutils
-            ;;
-    esac
+    sb_install_packages
 fi
 
 # 3. 每步只显示进度；失败立即停止，保留已完成部分供修复后重试。

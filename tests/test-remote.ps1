@@ -35,7 +35,7 @@ try {
     $archiveFiles = @(tar -tzf $decodedPath)
     if ($LASTEXITCODE -ne 0) { throw 'Embedded archive is invalid' }
     foreach ($archiveFile in $archiveFiles) {
-        if ($archiveFile -notmatch '^(README\.md|install\.sh|check\.sh|docs/manual\.md|scripts/.*|lib/.*|tests/.*|service/.*|config/README\.md|config/server\.template\.json)$') {
+        if ($archiveFile -notmatch '^(README\.md|install\.sh|check\.sh|docs/manual\.md|scripts/.*|lib/.*|tests/.*|service/.*|config/README\.md|config/server\.template\.json|config/inbound-(anytls|vless|hy2)\.template\.json)$') {
             throw "Unexpected file in archive: $archiveFile"
         }
     }
@@ -48,7 +48,11 @@ try {
     if ($archiveFiles -notcontains 'scripts/00-reset-environment.sh') { throw 'Reset script is missing' }
     if ($archiveFiles -notcontains 'scripts/05-configure-server.sh') { throw 'Configuration script is missing' }
     if ($archiveFiles -notcontains 'scripts/06-start-service.sh') { throw 'Service start script is missing' }
+    if ($archiveFiles -notcontains 'scripts/07-export-endpoints.sh') { throw 'Endpoint export script is missing' }
     if ($archiveFiles -notcontains 'config/server.template.json') { throw 'Configuration template is missing' }
+    if ($archiveFiles -notcontains 'config/inbound-anytls.template.json') { throw 'AnyTLS inbound template is missing' }
+    if ($archiveFiles -notcontains 'config/inbound-vless.template.json') { throw 'VLESS inbound template is missing' }
+    if ($archiveFiles -notcontains 'config/inbound-hy2.template.json') { throw 'Hysteria2 inbound template is missing' }
     if ($archiveFiles -notcontains 'service/sing-box.openrc') { throw 'OpenRC template is missing' }
     if ($archiveFiles -notcontains 'service/sing-box.service') { throw 'systemd template is missing' }
 

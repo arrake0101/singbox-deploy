@@ -2,6 +2,7 @@
 
 No network or server access. Only the test copy uses fixture checksums and a
 simulated platform; the real sha256sum, tar and filesystem operations still run.
+Covers glibc, musl, pure-static assets, and automatic glibc -> static fallback.
 """
 
 import hashlib
@@ -43,9 +44,7 @@ with tempfile.TemporaryDirectory(prefix="download-test-", dir=generated) as temp
         (workspace / directory).mkdir()
 
     source = (PROJECT / "scripts/02-download-core.sh").read_text(encoding="utf-8")
-    # Git Bash launchers can reset PATH. Set it inside the test copy as well so
-    # curl always resolves to our fixture downloader, never a network client.
-    source = source.replace('set -eu\n', 'set -eu\nPATH="$TEST_BIN:$PATH"\nexport PATH\n', 1)
+    source = source.replace("set -eu\n", 'set -eu\nPATH="$TEST_BIN:$PATH"\nexport PATH\n', 1)
     script = workspace / "scripts/02-download-core.sh"
     write_shell(script, source)
     platform = (PROJECT / "lib/platform.sh").read_text(encoding="utf-8")
@@ -67,7 +66,7 @@ if [ "${TEST_CORRUPT:-0}" = 1 ]; then printf 'corrupt archive' > "$output"; fi
 ''')
 
     environment = os.environ.copy()
-    for name in ("TEST_DOWNLOAD_FAIL", "TEST_CORRUPT", "TEST_CORE_VERSION"):
+    for name in ("TEST_DOWNLOAD_FAIL", "TEST_CORRUPT", "TEST_CORE_VERSION", "TEST_FAIL_GLIBC_EXEC"):
         environment.pop(name, None)
     environment["PATH"] = str(workspace / "bin") + os.pathsep + environment["PATH"]
     environment["TEST_ARCHIVES"] = shell_path(workspace / "archives")
@@ -85,29 +84,42 @@ if [ "${TEST_CORRUPT:-0}" = 1 ]; then printf 'corrupt archive' > "$output"; fi
         return subprocess.run(command, cwd=workspace, env=env, capture_output=True, text=True, timeout=20)
 
     platforms = (
-        ("debian", "x86_64", "amd64", "glibc"),
-        ("debian", "aarch64", "arm64", "glibc"),
-        ("alpine", "x86_64", "amd64", "musl"),
-        ("alpine", "aarch64", "arm64", "musl"),
+        ("debian", "x86_64", "amd64", "glibc", "sing-box-1.14.3-linux-amd64-glibc"),
+        ("rocky", "aarch64", "arm64", "glibc", "sing-box-1.14.3-linux-arm64-glibc"),
+        ("alpine", "x86_64", "amd64", "musl", "sing-box-1.14.3-linux-amd64-musl"),
+        ("openwrt", "aarch64", "arm64", "musl", "sing-box-1.14.3-linux-arm64-musl"),
+        ("generic-linux", "x86_64", "amd64", "static", "sing-box-1.14.3-linux-amd64"),
+        ("generic-linux", "aarch64", "arm64", "static", "sing-box-1.14.3-linux-arm64"),
     )
     # Preview the unmodified production checksums and ensure no directory is made.
-    for os_id, cpu, arch, libc in platforms:
+    for os_id, cpu, arch, libc, asset in platforms:
         result = run(os_id, cpu, preview=True)
         assert result.returncode == 0, result.stdout + result.stderr
-        assert f"ASSET=sing-box-1.14.3-linux-{arch}-{libc}.tar.gz" in result.stdout
+        assert f"ASSET={asset}.tar.gz" in result.stdout
         assert len(result.stdout.splitlines()) == 3, "Preview should only show three key fields"
         assert not (workspace / "core").exists()
         count += 1
 
-    # The synthetic core records execution so a failed hash must leave no marker.
-    binary = b'''#!/bin/sh
-printf 'executed\n' >> "$TEST_EXECUTION_LOG"
-printf 'sing-box version %s\n' "${TEST_CORE_VERSION:-1.14.3}"
-'''
     official_hashes = re.findall(r"expected_sha256=([0-9a-f]{64})", source)
     assert len(official_hashes) == len(platforms)
-    for index, (_, _, arch, libc) in enumerate(platforms):
-        asset = f"sing-box-1.14.3-linux-{arch}-{libc}"
+
+    binaries = {}
+    for index, (_, _, arch, libc, asset) in enumerate(platforms):
+        if libc == "glibc":
+            binary = b'''#!/bin/sh
+if [ "${TEST_FAIL_GLIBC_EXEC:-0}" = 1 ]; then
+    printf 'GLIBC_2.34 not found\\n' >&2
+    exit 127
+fi
+printf 'executed-glibc\\n' >> "$TEST_EXECUTION_LOG"
+printf 'sing-box version %s\\n' "${TEST_CORE_VERSION:-1.14.3}"
+'''
+        else:
+            binary = f'''#!/bin/sh
+printf 'executed-{libc}\\n' >> "$TEST_EXECUTION_LOG"
+printf 'sing-box version %s\\n' "${{TEST_CORE_VERSION:-1.14.3}}"
+'''.encode("utf-8")
+        binaries[(arch, libc)] = binary
         archive = workspace / "archives" / (asset + ".tar.gz")
         with tarfile.open(archive, "w:gz") as output:
             entry = tarfile.TarInfo(asset + "/sing-box")
@@ -118,17 +130,26 @@ printf 'sing-box version %s\n' "${TEST_CORE_VERSION:-1.14.3}"
         source = source.replace(official_hashes[index], fixture_hash)
     write_shell(script, source)
 
-    for os_id, cpu, arch, libc in platforms:
+    for os_id, cpu, arch, libc, _ in platforms:
         result = run(os_id, cpu, root_name=f"core-{os_id}-{arch}")
         assert result.returncode == 0, result.stdout + result.stderr
         assert len(result.stdout.splitlines()) <= 3, "Default output should stay concise"
         assert "sing-box version 1.14.3" not in result.stdout
         installed = workspace / f"core-{os_id}-{arch}" / f"1.14.3-linux-{arch}-{libc}/sing-box"
-        assert installed.read_bytes() == binary
+        assert installed.read_bytes() == binaries[(arch, libc)]
         count += 1
 
+    # Old glibc execution failure must fall back cleanly to verified static build.
+    result = run("centos", "x86_64", root_name="core-old-glibc", TEST_FAIL_GLIBC_EXEC="1")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "falling back to verified static build" in result.stderr
+    fallback_installed = workspace / "core-old-glibc/1.14.3-linux-amd64-static/sing-box"
+    assert fallback_installed.read_bytes() == binaries[("amd64", "static")]
+    assert not (workspace / "core-old-glibc/1.14.3-linux-amd64-glibc").exists()
+    count += 1
+
     verbose_environment = environment.copy()
-    verbose_environment.update(TEST_OS="debian", TEST_CPU="x86_64", CORE_ROOT=shell_path(workspace / "verbose-core"))
+    verbose_environment.update(TEST_OS="ubuntu", TEST_CPU="x86_64", CORE_ROOT=shell_path(workspace / "verbose-core"))
     result = subprocess.run([SHELL, "scripts/02-download-core.sh", "--verbose"],
                             cwd=workspace, env=verbose_environment, capture_output=True, text=True, timeout=20)
     assert result.returncode == 0, result.stdout + result.stderr
@@ -155,9 +176,11 @@ printf 'sing-box version %s\n' "${TEST_CORE_VERSION:-1.14.3}"
         assert not (workspace / failure / "1.14.3-linux-amd64-glibc").exists()
         count += 1
 
+    # A binary that executes and prints an unexpected version must NOT fall back; it must fail.
     result = run(root_name="wrong-version", TEST_CORE_VERSION="0.0.0")
     assert result.returncode != 0
     assert not (workspace / "wrong-version/1.14.3-linux-amd64-glibc").exists()
+    assert not (workspace / "wrong-version/1.14.3-linux-amd64-static").exists()
     count += 1
 
     existing = workspace / "preserved/1.14.3-linux-amd64-glibc/sing-box"
@@ -168,4 +191,4 @@ printf 'sing-box version %s\n' "${TEST_CORE_VERSION:-1.14.3}"
     assert existing.read_bytes() == b"keep existing file"
     count += 1
 
-    print(f"PASS: {count} offline download checks (synthetic cores, no real Linux binary or network)")
+    print(f"PASS: {count} offline download checks (glibc, musl, static + fallback)")

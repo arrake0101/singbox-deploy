@@ -18,6 +18,7 @@ for check_file in "$check_dir/install.sh" "$check_dir/check.sh" "$check_dir/scri
     sh -n "$check_file"
 done
 sh -n "$check_dir/service/sing-box.openrc"
+sh -n "$check_dir/service/sing-box.openrc-bg"
 
 if ! sh "$check_dir/tests/platform.sh" >/dev/null; then
     printf '%s\n' 'FAIL: platform checks' >&2

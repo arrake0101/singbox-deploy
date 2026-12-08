@@ -36,30 +36,65 @@ if [ "$(id -u)" -ne 0 ]; then
     printf '%s\n' 'Run this reset script as root.' >&2
     exit 1
 fi
-case "$SB_OS_ID" in
-    alpine)
-        manager=openrc
-        service_file=/etc/init.d/sing-box
-        template="$script_dir/../service/sing-box.openrc"
-        ;;
-    debian)
-        manager=systemd
-        service_file=/etc/systemd/system/sing-box.service
-        template="$script_dir/../service/sing-box.service"
-        ;;
-esac
 
-# 2. 在停服务或移动文件之前，检查所有路径的归属。
+systemd_unit=/etc/systemd/system/sing-box.service
+openrc_unit=/etc/init.d/sing-box
+pidfile_marker="$data_dir/service-mode"
+pid_file="$data_dir/sing-box.pid"
+
+tpl_systemd="$script_dir/../service/sing-box.service"
+tpl_openrc_fg="$script_dir/../service/sing-box.openrc"
+tpl_openrc_bg="$script_dir/../service/sing-box.openrc-bg"
+
+# 2. 在停服务或移动文件之前，按实际存在的服务文件检查归属。
 has_service=false
 owned=false
-if [ -e "$service_file" ] || [ -L "$service_file" ]; then
-    if [ -L "$service_file" ] || [ ! -f "$service_file" ] || ! cmp -s "$template" "$service_file"; then
-        printf 'Service does not match this project; nothing was changed: %s\n' "$service_file" >&2
+manager=$SB_SERVICE_RUNTIME
+service_file=
+
+if [ -e "$systemd_unit" ] || [ -L "$systemd_unit" ]; then
+    if [ -L "$systemd_unit" ] || [ ! -f "$systemd_unit" ] || ! cmp -s "$tpl_systemd" "$systemd_unit"; then
+        printf 'Service does not match this project; nothing was changed: %s\n' "$systemd_unit" >&2
         exit 1
     fi
+    manager=systemd
+    service_file=$systemd_unit
     has_service=true
     owned=true
 fi
+if [ -e "$openrc_unit" ] || [ -L "$openrc_unit" ]; then
+    if [ "$has_service" = true ]; then
+        printf '%s\n' 'Multiple service definitions exist; review them before resetting.' >&2
+        exit 1
+    fi
+    if [ -L "$openrc_unit" ] || [ ! -f "$openrc_unit" ] ||
+       { ! cmp -s "$tpl_openrc_fg" "$openrc_unit" && ! cmp -s "$tpl_openrc_bg" "$openrc_unit"; }; then
+        printf 'Service does not match this project; nothing was changed: %s\n' "$openrc_unit" >&2
+        exit 1
+    fi
+    manager=openrc
+    service_file=$openrc_unit
+    has_service=true
+    owned=true
+fi
+if [ "$has_service" != true ] && { [ -e "$pidfile_marker" ] || [ -L "$pidfile_marker" ]; }; then
+    if [ -L "$pidfile_marker" ] || [ ! -f "$pidfile_marker" ] ||
+       [ "$(cat "$pidfile_marker" 2>/dev/null || true)" != "FORMAT=singbox-manual-pidfile-v1" ]; then
+        printf 'Pidfile marker does not match this project; nothing was changed: %s\n' "$pidfile_marker" >&2
+        exit 1
+    fi
+    manager=pidfile
+    has_service=true
+    owned=true
+fi
+
+if [ -z "$service_file" ]; then
+    case "$manager" in
+        openrc) service_file=$openrc_unit ;;
+        systemd) service_file=$systemd_unit ;;
+    esac
+fi
+
 if [ -e "$command_link" ] || [ -L "$command_link" ]; then
     if [ ! -L "$command_link" ] || [ "$(readlink "$command_link")" != "$core_root/current/sing-box" ]; then
         printf 'Command does not match this project; nothing was changed: %s\n' "$command_link" >&2
@@ -84,17 +119,18 @@ if [ -e "$core_root/current" ] || [ -L "$core_root/current" ]; then
         *) printf '%s\n' 'Core current link points outside this project; nothing was changed.' >&2; exit 1 ;;
     esac
 fi
-if [ -f "$core_root/1.14.3-linux-$SB_ARCH-$SB_LIBC/sing-box" ]; then
+if [ -f "$core_root/1.14.3-linux-$SB_ARCH-$SB_LIBC/sing-box" ] ||
+   [ -f "$core_root/1.14.3-linux-$SB_ARCH-static/sing-box" ]; then
     owned=true
 fi
 if [ "$SB_SERVICE_RUNTIME" = systemd ]; then
     loaded_file=$(systemctl show -p FragmentPath --value sing-box.service 2>/dev/null || true)
-    if [ -n "$loaded_file" ] && { [ "$has_service" != true ] || [ "$loaded_file" != "$service_file" ]; }; then
+    if [ -n "$loaded_file" ] && { [ "$manager" != systemd ] || [ "$has_service" != true ] || [ "$loaded_file" != "$systemd_unit" ]; }; then
         printf 'Another service definition is loaded; nothing was changed: %s\n' "$loaded_file" >&2
         exit 1
     fi
 fi
-if [ "$has_service" = true ] && [ "$SB_SERVICE_RUNTIME" != "$manager" ]; then
+if [ "$has_service" = true ] && [ "$manager" != pidfile ] && [ "$SB_SERVICE_RUNTIME" != "$manager" ]; then
     printf 'A running %s instance is required to stop and disable this service.\n' "$manager" >&2
     exit 1
 fi
@@ -103,7 +139,7 @@ fi
 if [ "$manager" = openrc ]; then
     for entry in /etc/runlevels/*/sing-box; do
         if [ ! -e "$entry" ] && [ ! -L "$entry" ]; then continue; fi
-        if [ "$has_service" != true ] || [ ! -L "$entry" ] || [ "$(readlink -f "$entry")" != "$service_file" ]; then
+        if [ "$has_service" != true ] || [ ! -L "$entry" ] || [ "$(readlink -f "$entry")" != "$openrc_unit" ]; then
             printf 'Unexpected startup registration; nothing was changed: %s\n' "$entry" >&2
             exit 1
         fi
@@ -113,6 +149,7 @@ fi
 # 3. 默认列出将移入备份的路径，不创建备份、不停止服务。
 found=false
 for path in "$service_file" "$command_link" "$core_root" "$config_dir" "$data_dir" "$log_dir"; do
+    [ -n "$path" ] || continue
     if [ -e "$path" ] || [ -L "$path" ]; then
         found=true
         if [ "$apply" != true ]; then printf 'BACKUP_AND_REMOVE=%s\n' "$path"; fi
@@ -140,9 +177,8 @@ fi
 mkdir -p "$backup_root"
 backup_dir=$(mktemp -d "$backup_root/reset-$(date -u +%Y%m%dT%H%M%SZ).XXXXXX")
 printf 'Backup: %s\n' "$backup_dir"
-printf 'OS=%s\nSERVICE_MANAGER=%s\nSERVICE_FILE=%s\n' "$SB_OS_ID" "$manager" "$service_file" > "$backup_dir/manifest.txt"
+printf 'OS=%s\nSERVICE_MANAGER=%s\nSERVICE_FILE=%s\n' "$SB_OS_ID" "$manager" "${service_file:-$pidfile_marker}" > "$backup_dir/manifest.txt"
 
-# 原生命令失败时停止，完整显示错误，保留备份供排查。
 run_quietly() {
     if ! command_output=$("$@" 2>&1); then
         printf '%s\n' "$command_output" >&2
@@ -150,40 +186,63 @@ run_quietly() {
     fi
 }
 
-# 5. 只停止 sing-box，取消它的自启；其他服务不在清理范围内。
-if [ "$has_service" = true ]; then
-    if [ "$manager" = openrc ]; then
-        if rc-service -q sing-box status >/dev/null 2>&1; then
-            printf '%s\n' 'WAS_ACTIVE=true' >> "$backup_dir/manifest.txt"
-            run_quietly rc-service sing-box stop
-        else
-            printf '%s\n' 'WAS_ACTIVE=false' >> "$backup_dir/manifest.txt"
-        fi
-        for entry in /etc/runlevels/*/sing-box; do
-            if [ ! -L "$entry" ]; then continue; fi
-            runlevel=$(basename "$(dirname "$entry")")
-            printf 'RUNLEVEL=%s\n' "$runlevel" >> "$backup_dir/manifest.txt"
-            run_quietly rc-update del sing-box "$runlevel"
-        done
-    else
-        if systemctl is-active --quiet sing-box.service; then
-            printf '%s\n' 'WAS_ACTIVE=true' >> "$backup_dir/manifest.txt"
-        else
-            printf '%s\n' 'WAS_ACTIVE=false' >> "$backup_dir/manifest.txt"
-        fi
-        if systemctl is-enabled --quiet sing-box.service; then
-            printf '%s\n' 'WAS_ENABLED=true' >> "$backup_dir/manifest.txt"
-        else
-            printf '%s\n' 'WAS_ENABLED=false' >> "$backup_dir/manifest.txt"
-        fi
-        run_quietly systemctl stop sing-box.service
-        run_quietly systemctl disable sing-box.service
-        # disable 可能使未运行的 unit 被卸载；清理不需要再调用 reset-failed。
+stop_owned_pidfile() {
+    [ -f "$pid_file" ] && [ ! -L "$pid_file" ] || return 0
+    candidate_pid=$(cat "$pid_file" 2>/dev/null || true)
+    case "$candidate_pid" in ''|*[!0-9]*) return 0 ;; esac
+    core_real=$(readlink -f "$command_link" 2>/dev/null || true)
+    [ -n "$core_real" ] || return 0
+    [ "$(readlink "/proc/$candidate_pid/exe" 2>/dev/null || true)" = "$core_real" ] || return 0
+    arguments=$(tr '\000' '\n' < "/proc/$candidate_pid/cmdline" 2>/dev/null) || return 0
+    printf '%s\n' "$arguments" | grep -Fxq "$config_dir/config.json" || return 0
+    printf '%s\n' 'WAS_ACTIVE=true' >> "$backup_dir/manifest.txt"
+    kill -TERM "$candidate_pid" 2>/dev/null || true
+    sleep 1
+    if [ "$(readlink "/proc/$candidate_pid/exe" 2>/dev/null || true)" = "$core_real" ]; then
+        kill -KILL "$candidate_pid" 2>/dev/null || true
     fi
+}
+
+# 5. 只停止本项目管理的 sing-box，取消它的自启；其他进程与服务不在清理范围内。
+if [ "$has_service" = true ]; then
+    case "$manager" in
+        openrc)
+            if rc-service -q sing-box status >/dev/null 2>&1; then
+                printf '%s\n' 'WAS_ACTIVE=true' >> "$backup_dir/manifest.txt"
+                run_quietly rc-service sing-box stop
+            else
+                printf '%s\n' 'WAS_ACTIVE=false' >> "$backup_dir/manifest.txt"
+            fi
+            for entry in /etc/runlevels/*/sing-box; do
+                if [ ! -L "$entry" ]; then continue; fi
+                runlevel=$(basename "$(dirname "$entry")")
+                printf 'RUNLEVEL=%s\n' "$runlevel" >> "$backup_dir/manifest.txt"
+                run_quietly rc-update del sing-box "$runlevel"
+            done
+            ;;
+        systemd)
+            if systemctl is-active --quiet sing-box.service; then
+                printf '%s\n' 'WAS_ACTIVE=true' >> "$backup_dir/manifest.txt"
+            else
+                printf '%s\n' 'WAS_ACTIVE=false' >> "$backup_dir/manifest.txt"
+            fi
+            if systemctl is-enabled --quiet sing-box.service; then
+                printf '%s\n' 'WAS_ENABLED=true' >> "$backup_dir/manifest.txt"
+            else
+                printf '%s\n' 'WAS_ENABLED=false' >> "$backup_dir/manifest.txt"
+            fi
+            run_quietly systemctl stop sing-box.service
+            run_quietly systemctl disable sing-box.service
+            ;;
+        pidfile)
+            stop_owned_pidfile
+            ;;
+    esac
 fi
 
 # 6. 保留原绝对路径结构，例如备份中的 etc/sing-box/config.json。
 for path in "$service_file" "$command_link" "$core_root" "$config_dir" "$data_dir" "$log_dir"; do
+    [ -n "$path" ] || continue
     if [ ! -e "$path" ] && [ ! -L "$path" ]; then continue; fi
     destination="$backup_dir$path"
     mkdir -p "$(dirname "$destination")"
@@ -195,7 +254,6 @@ if [ "$has_service" = true ] && [ "$manager" = systemd ]; then
     run_quietly systemctl daemon-reload
 fi
 
-# 只尝试移除项目的空父目录；里面还有其他文件时保留。
 rmdir /opt/singbox 2>/dev/null || true
 hash -r 2>/dev/null || true
 printf '%s\n' 'PASS: current project deployment reset; files preserved in backup'

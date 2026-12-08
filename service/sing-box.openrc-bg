@@ -1,0 +1,20 @@
+#!/sbin/openrc-run
+# Managed by singbox-manual. OpenRC service fallback when supervise-daemon is unavailable.
+
+description="sing-box proxy service"
+command="/usr/local/bin/sing-box"
+command_args="run -c /etc/sing-box/config.json -D /var/lib/sing-box"
+command_background=true
+pidfile="/run/sing-box.pid"
+output_log="/var/log/sing-box/stdout.log"
+error_log="/var/log/sing-box/stderr.log"
+required_files="/etc/sing-box/config.json"
+
+depend() {
+    after networking sshd
+}
+
+start_pre() {
+    checkpath -d -m 0750 /var/lib/sing-box /var/log/sing-box
+    "$command" check -c /etc/sing-box/config.json
+}

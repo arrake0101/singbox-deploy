@@ -1,0 +1,18 @@
+    {
+      "type": "hysteria2",
+      "tag": "hy2-in",
+      "listen": "0.0.0.0",
+      "listen_port": "@@HY2_PORT@@",
+      "users": [
+        {
+          "name": "shared",
+          "password": "@@HY2_PASSWORD@@"
+        }
+      ],
+      "tls": {
+        "enabled": true,
+        "server_name": "@@HY2_SNI@@",
+        "certificate_path": "@@HY2_CERT_PATH@@",
+        "key_path": "@@HY2_KEY_PATH@@"
+      }
+    }

@@ -1,6 +1,6 @@
 # 分步操作
 
-所有命令在服务器的项目根目录中以 root 执行。日常使用 `sh install.sh` 即可；下列分步脚本便于查看、排查和逐项操作。
+所有命令在服务器的项目根目录中以 root 执行。日常使用 `sh install.sh` 即可；下列分步脚本便于查看、排查、自动化调用和逐项操作。
 
 ## 01 检查环境
 
@@ -9,7 +9,7 @@ sh scripts/01-inspect.sh
 sh scripts/01-inspect.sh --verbose
 ```
 
-确认 Debian / Alpine、CPU 架构和实际运行的服务管理器，不安装软件。`--summary` 输出供工具读取的固定字段。
+确认 Linux 发行版、CPU 架构、C 运行库和实际正在运行的服务管理方式（`systemd`、`openrc` 或容器 `pidfile`），不安装软件。`--summary` 输出供工具读取的固定字段。
 
 ## 02 下载核心
 
@@ -17,7 +17,7 @@ sh scripts/01-inspect.sh --verbose
 sh scripts/02-download-core.sh
 ```
 
-下载官方 1.14.3 对应架构的 glibc / musl 压缩包，显示进度，校验固定 SHA-256 后才解压和执行。核心保存在 `/opt/singbox/core/` 的版本目录。
+下载官方 1.14.3 对应架构的 `glibc` / `musl` / 纯静态压缩包，校验固定 SHA-256 后才解压和执行。若旧版 Linux 的 `glibc` 版本较低导致动态链接版无法执行，自动回退下载并校验官方纯静态构建。核心保存在 `/opt/singbox/core/` 的版本目录。
 
 ## 03 安装命令
 
@@ -33,31 +33,28 @@ sh scripts/03-install-core.sh
 sh scripts/04-install-service.sh
 ```
 
-Debian 注册 `sing-box.service` 并启用自启；Alpine 注册 `/etc/init.d/sing-box` 并加入 `default` 运行级别。此时只注册，不启动。
+`systemd` 主机注册 `sing-box.service` 并启用自启；`OpenRC` 主机注册 `/etc/init.d/sing-box` 并加入 `default` 运行级别（无 `supervise-daemon` 时自动切换后台守护模板）；无 init 的精简容器准备 `/var/lib/sing-box/service-mode` 受控标记。此时只注册，不启动。
 
-## 05 生成双协议配置
+## 05 按需生成协议配置
 
 ```sh
+# 默认只启用 AnyTLS + REALITY
 sh scripts/05-configure-server.sh
+
+# 按需启用 AnyTLS + Hysteria2 或三协议组合
+PROTOCOLS=anytls,hy2 HY2_PORT=12443 sh scripts/05-configure-server.sh
+PROTOCOLS=anytls,vless,hy2 sh scripts/05-configure-server.sh
 ```
 
-生成 `/etc/sing-box/config.json` 与 `/etc/sing-box/credentials.env`，权限 `600`。首次生成密码、UUID 和 REALITY 密钥，后续复用；更新前检查并备份，未变化时不重写文件。
+生成 `/etc/sing-box/config.json` 与 `/etc/sing-box/credentials.env`（启用 `hy2` 时自动用 `sing-box generate tls-keypair` 生成十年期自签证书 `/etc/sing-box/certs/hy2.pem` 与 `hy2.key`），权限均为 `600`。已有密钥与证书在重复执行或增减协议时自动复用；更新前先通过 `sing-box check` 校验并备份，未变化时不重写文件。
 
-调整端口或握手目标：
-
-```sh
-ANYTLS_PORT=20443 VLESS_PORT=21443 REALITY_SERVER=www.apple.com sh scripts/05-configure-server.sh
-```
-
-参数会保存为后续默认值。模板字段见 [配置说明](../config/README.md)。
-
-## 06 启动并检查
+## 06 启动并检查监听归属
 
 ```sh
 sh scripts/06-start-service.sh
 ```
 
-未运行则启动，已运行则重启应用当前配置，会短暂中断连接。检查自启与配置中的两个 IPv4 全地址 TCP 监听，并确认套接字由使用该配置的核心持有。
+未运行则启动，已运行则重启应用当前配置。读取配置中实际启用的协议端口，通过 `/proc/<pid>/fd`、`/proc/net/tcp` 和 `/proc/net/udp` 确认每一个 TCP / UDP 监听套接字都由使用该配置的 `sing-box` 进程持有，并在 1 秒后二次复查防止闪退误报。
 
 只检查，不重启：
 
@@ -65,7 +62,14 @@ sh scripts/06-start-service.sh
 sh scripts/06-start-service.sh --check
 ```
 
-02～06 支持 `--dry-run` 和 `--verbose`。预览仅验证该步骤当前所需条件；例如预览 03 之前，02 的核心文件应已存在。一键入口的 `--dry-run` 则可在尚未安装时查看整体计划。
+## 07 只读导出端点与证书指纹
+
+```sh
+sh scripts/07-export-endpoints.sh --redacted
+sh scripts/07-export-endpoints.sh --json
+```
+
+`--redacted` 输出人类可读的启用协议、端口、REALITY 公钥和 Hysteria2 自签证书 SHA-256 指纹，隐藏密码与私钥；`--json` 输出完整结构化 JSON（含 `hy2CertPem` 公钥证书），便于运维面板或 Agent 对接客户端导入与测速。
 
 ## 00 清理部署
 
@@ -74,7 +78,7 @@ sh scripts/00-reset-environment.sh
 sh scripts/00-reset-environment.sh --apply
 ```
 
-第一条仅预览；第二条停止本项目服务、取消自启，将已识别的部署文件移入 `/var/backups/singbox-manual/`。遇到外部服务定义、异常链接或停止失败时中止。清理后可以重新安装，一键安装不会自动执行此脚本。
+第一条仅预览；第二条停止本项目服务、取消自启，将已识别的部署文件移入 `/var/backups/singbox-manual/`。遇到外部服务定义、异常链接或停止失败时中止。
 
 ## Windows 上传
 
@@ -84,22 +88,4 @@ sh scripts/00-reset-environment.sh --apply
 .\tools\test-remote.ps1 -SshTarget root@YOUR_HOST -Port 22
 ```
 
-选择 Plink 或 OpenSSH，通过一次 SSH 连接上传到 `/tmp/singbox-manual-随机ID/` 并执行 `check.sh`。Plink 使用大写 `-P`，OpenSSH 使用小写 `-p`。上传不会自动安装；进入显示的远端目录后再执行 `sh install.sh`。
-
-添加 `-SshClient PuTTY` 或 `-SshClient OpenSSH` 可明确客户端，`-PrepareOnly` 只生成上传文件、不连接服务器。只上传代码和公开模板，不上传实际配置与凭据。
-
-## 查看状态与日志
-
-```sh
-# Debian
-systemctl status sing-box.service --no-pager
-systemctl is-enabled sing-box.service
-journalctl -u sing-box.service -n 30 --no-pager
-
-# Alpine
-rc-status default
-rc-service sing-box status
-tail -n 30 /var/log/sing-box/stderr.log
-```
-
-服务运行数据位于 `/var/lib/sing-box`。服务监听正常后，再根据实际网络确认防火墙、可选 NAT 映射和客户端连通。测试与维护方式见 [测试说明](testing.md)。
+选择 Plink 或 OpenSSH，通过一次 SSH 连接上传到 `/tmp/singbox-manual-随机ID/` 并执行 `check.sh`。上传不会自动安装；进入显示的远端目录后再执行 `sh install.sh`。
